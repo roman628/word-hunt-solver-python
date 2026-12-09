@@ -1,0 +1,10 @@
+# PyInstaller output - rebuild with: pyinstaller word_hunt4.spec
+build/
+dist/
+*.exe
+
+# Runtime data written by the app
+rejected_words.txt
+
+__pycache__/
+*.pyc
