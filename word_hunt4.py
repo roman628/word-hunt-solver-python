@@ -1,9 +1,11 @@
 """Word Hunt Solver 4 - fast, animated, family-grouped solver for 4x4 Word Hunt.
 
 Type the 16 letters row by row (it solves on the 16th letter), then:
-  SPACE / Right   next word family (main word + easy variants on the same path)
-  Left            previous family
-  Up / Down       step through the variants manually (pauses auto-cycling)
+  SPACE           next word: steps through the variants one by one, then on to
+                  the next group. Nothing moves until you press it.
+  Arrow keys      back / forward between the words of the current group only
+  N               skip the rest of this group's variants, go to the next group
+  B / PageUp      previous group
   X               "the game rejected this word" - hides it forever
   Backspace       edit the board      Esc / Enter   new board
   F11             fullscreen
@@ -208,7 +210,6 @@ class App(QWidget):
         self.idx = 0
         self.phase = 0          # 0 = main word, 1.. = variants
         self.phase_t0 = time.perf_counter()
-        self.group_t0 = self.phase_t0
         self.auto = True
         self.solve_ms = 0.0
         self.t_solved = 0.0
@@ -228,7 +229,6 @@ class App(QWidget):
         self.idx = 0
         self.t_solved = time.perf_counter()
         self.msg = ""
-        self.group_t0 = time.perf_counter()
         self.set_phase(0)
 
     def set_phase(self, p, auto=True):
@@ -253,20 +253,34 @@ class App(QWidget):
         return trace, hold
 
     def tick(self):
-        if self.solved and self.fams and self.auto:
-            ph = self.phases()
-            word = ph[self.phase][0]
-            trace, hold = self.phase_times(len(word), self.phase == 0)
-            if len(ph) > 1 and time.perf_counter() - self.phase_t0 > trace + hold:
-                self.set_phase((self.phase + 1) % len(ph))
         self.update()
 
     def go(self, d):
         if not self.fams:
             return
-        self.idx = max(0, min(len(self.fams) - 1, self.idx + d))
-        self.group_t0 = time.perf_counter()
+        new = self.idx + d
+        if new < 0 or new >= len(self.fams):
+            if d > 0:
+                self.msg = "Last word - ESC for a new board"
+            return
+        self.idx = new
+        self.msg = ""
         self.set_phase(0)
+
+    def step(self):
+        """SPACE: next variant, or the next group after the last variant."""
+        if not self.fams:
+            return
+        if self.phase + 1 < len(self.phases()):
+            self.set_phase(self.phase + 1)
+        else:
+            self.go(1)
+
+    def step_within(self, d):
+        """Arrow keys: move between the words of this group, never leaving it."""
+        new = self.phase + d
+        if 0 <= new < len(self.phases()):
+            self.set_phase(new)
 
     def reject_current(self):
         ph = self.phases()
@@ -278,7 +292,6 @@ class App(QWidget):
         self.fams = self.fams[:self.idx] + self.solver.families(self.found, exclude=shown)
         self.idx = min(self.idx, max(0, len(self.fams) - 1))
         self.msg = "Hid %s for good" % word.upper()
-        self.group_t0 = time.perf_counter()
         self.set_phase(0)
 
     def new_board(self):
@@ -300,14 +313,16 @@ class App(QWidget):
             self.showNormal() if self.isFullScreen() else self.showFullScreen()
             return
         if self.solved:
-            if k in (Qt.Key_Space, Qt.Key_Right):
+            if k == Qt.Key_Space:
+                self.step()
+            elif k in (Qt.Key_Right, Qt.Key_Down):
+                self.step_within(1)
+            elif k in (Qt.Key_Left, Qt.Key_Up):
+                self.step_within(-1)
+            elif k in (Qt.Key_N, Qt.Key_PageDown):
                 self.go(1)
-            elif k == Qt.Key_Left:
+            elif k in (Qt.Key_B, Qt.Key_PageUp):
                 self.go(-1)
-            elif k in (Qt.Key_Down, Qt.Key_Up):
-                n = len(self.phases())
-                if n:
-                    self.set_phase((self.phase + (1 if k == Qt.Key_Down else -1)) % n, auto=False)
             elif k == Qt.Key_X:
                 self.reject_current()
             elif k == Qt.Key_Backspace:
@@ -329,7 +344,7 @@ class App(QWidget):
 
     def mousePressEvent(self, e):
         if self.solved:
-            self.go(1 if e.button() == Qt.LeftButton else -1)
+            self.step() if e.button() == Qt.LeftButton else self.step_within(-1)
 
     # ---------------------------------------------------------- drawing
     def font(self, px, bold=True):
@@ -356,10 +371,8 @@ class App(QWidget):
         ph = self.phases() if self.solved else []
         cur = ph[self.phase] if ph else None
         on = {}
-        main_on = set()
         if cur:
             on = {c: i for i, c in enumerate(cur[1])}
-            main_on = set(ph[0][1])
 
         # tiles
         gap = cell * 0.06
@@ -368,50 +381,34 @@ class App(QWidget):
             r, c = divmod(i, N)
             rect = QRectF(bx + c * cell + gap, by + r * cell + gap, cell - 2 * gap, cell - 2 * gap)
             has = i < len(self.letters)
-            if i in main_on:
+            if i in on:
                 col = QColor(TILE_ON)
-            elif i in on:
-                vc = cur[2]
-                col = QColor((vc.red() + 255) // 2, (vc.green() + 255) // 2, (vc.blue() + 255) // 2)
             else:
                 col = TILE if has else TILE_EMPTY
             p.setPen(Qt.NoPen)
             p.setBrush(col)
             p.drawRoundedRect(rect, rad, rad)
-            if self.phase and i in on:
-                p.setPen(QPen(cur[2], max(2, cell * 0.045)))
-                p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(rect, rad, rad)
             if not self.solved and i == len(self.letters):
                 pulse = 0.5 + 0.5 * math.sin(now * 6)
                 p.setPen(QPen(QColor(90, 170, 255, int(120 + 135 * pulse)), max(2, cell * 0.04)))
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(rect, rad, rad)
 
-        # paths: main always solid, every variant translucent, one variant lit in turn
+        # path under the letters
         if cur:
-            nvar = len(ph) - 1
-            mword, mpath, _ = ph[0]
-            trace0, _ = self.phase_times(len(mword), True)
-            self.draw_path(p, mpath, MAIN_COL, min(1.0, (now - self.group_t0) / trace0), now,
-                           width=0.22, alpha=255, start=START_COL, head=True)
-            for i in range(1, len(ph)):
-                if i != self.phase:
-                    self.draw_path(p, ph[i][1], ph[i][2], 1.0, now, width=0.05, alpha=125,
-                                   offset=self.lane(i, nvar), arrows=0.55)
-            if self.phase:
-                word, path, col = cur
-                trace, _ = self.phase_times(len(word), False)
-                self.draw_path(p, path, col, min(1.0, (now - self.phase_t0) / trace), now,
-                               width=0.10, alpha=255, offset=self.lane(self.phase, nvar),
-                               arrows=0.8, start=col, head=True, outline=True)
+            if self.phase != 0:
+                self.draw_path(p, ph[0][1], QColor(255, 255, 255, 38), 1.0, now, ghost=True)
+            word, path, col = cur
+            trace, _ = self.phase_times(len(word), self.phase == 0)
+            prog = min(1.0, (now - self.phase_t0) / trace)
+            self.draw_path(p, path, col, prog, now)
 
         # letters + step numbers
         for i in range(min(len(self.letters), 16)):
             r, c = divmod(i, N)
             rect = QRectF(bx + c * cell, by + r * cell, cell, cell)
             p.setFont(self.font(cell * 0.5))
-            p.setPen(QColor(25, 25, 30) if (i in on or i in main_on) else (TEXT if not cur else QColor(150, 156, 176)))
+            p.setPen(QColor(25, 25, 30) if i in on else (TEXT if not cur else QColor(150, 156, 176)))
             p.drawText(rect, Qt.AlignCenter, self.letters[i].upper())
             if i in on:
                 p.setFont(self.font(cell * 0.17))
@@ -501,8 +498,8 @@ class App(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(bgc)
                 p.drawRoundedRect(rr.adjusted(-pad * 0.4, 0, pad * 0.4, 0), 5, 5)
-            p.setFont(self.font(row * (0.68 if i == 0 else 0.6), i == self.phase or i == 0))
-            p.setPen(c)
+            p.setFont(self.font(row * 0.62, i == self.phase or i == 0))
+            p.setPen(c if i == self.phase else (TEXT if i == 0 else DIM))
             p.drawText(rr, Qt.AlignLeft | Qt.AlignVCenter, w.upper())
             p.drawText(rr, Qt.AlignRight | Qt.AlignVCenter, str(score(len(w))))
             y += row
@@ -526,24 +523,16 @@ class App(QWidget):
         p.drawText(QRectF(x0, fy, x1 - x0, u * 1.2), Qt.AlignLeft | Qt.AlignVCenter, info)
         fy += u * 1.25
         p.drawText(QRectF(x0, fy, x1 - x0, u * 2.4), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
-                   "SPACE next   ← back   ↑↓ variant\nX not a word   ESC new board   F11 full")
+                   "SPACE next word   N next group   B prev group\n\u2190\u2192 within group   X not a word   ESC new")
         p.end()
 
     def center(self, cell_idx):
         r, c = divmod(cell_idx, N)
         return QPointF(self._bx + (c + 0.5) * self._cell, self._by + (r + 0.5) * self._cell)
 
-    def lane(self, i, n):
-        """Small fixed shift per variant so overlapping paths sit side by side."""
-        ang = 2 * math.pi * (i - 1) / max(1, n) + 0.6
-        r = self._cell * 0.085
-        return (math.cos(ang) * r, math.sin(ang) * r)
-
-    def draw_path(self, p, path, col, prog, now, width=0.2, alpha=255, offset=(0.0, 0.0),
-                  arrows=1.0, start=None, head=False, outline=False):
+    def draw_path(self, p, path, col, prog, now, ghost=False):
         cell = self._cell
-        ox, oy = offset
-        pts = [self.center(c) + QPointF(ox, oy) for c in path]
+        pts = [self.center(c) for c in path]
         segs = []
         total = 0.0
         for a, b in zip(pts, pts[1:]):
@@ -556,8 +545,7 @@ class App(QWidget):
             for a, b, d, s in segs:
                 if dist <= s + d:
                     t = (dist - s) / d
-                    return (QPointF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t),
-                            (b.x() - a.x()) / d, (b.y() - a.y()) / d)
+                    return QPointF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t), (b.x() - a.x()) / d, (b.y() - a.y()) / d
             a, b, d, s = segs[-1]
             return QPointF(b), (b.x() - a.x()) / d, (b.y() - a.y()) / d
 
@@ -569,25 +557,25 @@ class App(QWidget):
                 if lim > s:
                     qp.lineTo(at(lim)[0])
                 break
-        p.setBrush(Qt.NoBrush)
-        if outline:
-            p.setPen(QPen(QColor(15, 16, 22, 230), cell * (width + 0.05), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(qp)
+        width = cell * (0.10 if ghost else 0.20)
         lc = QColor(col)
-        lc.setAlpha(alpha)
-        p.setPen(QPen(lc, cell * width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if not ghost:
+            lc.setAlpha(205)
+        p.setPen(QPen(lc, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
         p.drawPath(qp)
+        if ghost:
+            return
 
-        if start is not None:
-            p.setPen(QPen(start, cell * 0.055))
-            p.drawEllipse(pts[0], cell * (0.36 if width > 0.15 else 0.27), cell * (0.36 if width > 0.15 else 0.27))
+        # start marker
+        p.setPen(QPen(START_COL, cell * 0.055))
+        p.drawEllipse(pts[0], cell * 0.36, cell * 0.36)
 
         # flowing arrows showing the trace direction
         spacing = cell * 0.34
         off = (now * cell * 1.3) % spacing
-        size = cell * 0.075 * arrows
-        ac = QColor(255, 255, 255, 235) if alpha == 255 else QColor(col.red(), col.green(), col.blue(), min(255, alpha + 90))
-        p.setPen(QPen(ac, cell * 0.035 * max(0.7, arrows), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        size = cell * 0.075
+        p.setPen(QPen(QColor(255, 255, 255, 235), cell * 0.035, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         d = off
         while d < lim:
             pt, dx, dy = at(d)
@@ -599,13 +587,10 @@ class App(QWidget):
                 p.drawPolyline(QPolygonF([l, tip, r]))
             d += spacing
 
-        if not head or not segs:
-            return
         # end arrowhead once fully traced, moving finger dot while tracing
-        k = 1.0 if width > 0.15 else 0.7
-        if prog >= 1.0:
+        if prog >= 1.0 and segs:
             pt, dx, dy = at(total)
-            s2 = cell * 0.17 * k
+            s2 = cell * 0.17
             base = QPointF(pt.x() + dx * cell * 0.22, pt.y() + dy * cell * 0.22)
             poly = QPolygonF([
                 QPointF(base.x() + dx * s2, base.y() + dy * s2),
@@ -614,11 +599,11 @@ class App(QWidget):
             p.setPen(QPen(QColor(20, 20, 26), cell * 0.02))
             p.setBrush(col)
             p.drawPolygon(poly)
-        else:
+        elif segs:
             pt = at(lim)[0]
             p.setPen(QPen(QColor(255, 255, 255), cell * 0.03))
             p.setBrush(col)
-            p.drawEllipse(pt, cell * 0.13 * k, cell * 0.13 * k)
+            p.drawEllipse(pt, cell * 0.13, cell * 0.13)
 
 
 def main():
@@ -642,7 +627,10 @@ def main():
         w.add_letters(sys.argv[1])
     if "--shot" in sys.argv:                                  # self-test screenshot
         out = sys.argv[sys.argv.index("--shot") + 1]
-        QTimer.singleShot(int(sys.argv[sys.argv.index('--shot') + 2]) if len(sys.argv) > sys.argv.index('--shot') + 2 else 1600, lambda: (w.grab().save(out), app.quit()))
+        i = sys.argv.index('--shot')
+        for _ in range(int(sys.argv[i + 2]) if len(sys.argv) > i + 2 else 0):
+            w.step()
+        QTimer.singleShot(1600, lambda: (w.grab().save(out), app.quit()))
     sys.exit(app.exec_())
 
 
